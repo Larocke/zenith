@@ -28,6 +28,41 @@ test('holding tightens and speeds up the orbit, then burns', () => {
   assert.equal(g.cause, 'burn');
 });
 
+test('even a dead-centre catch leaves time to react, most of all early on', () => {
+  const secondsToBurn = y => {
+    const g = S.newGame(1), star = g.stars[1];
+    Object.assign(star, { y, type: 'plain', sway: 0 });
+    Object.assign(g, { state: 'play', orbit: null, x: star.x + 5, y, vx: 0, vy: 100 });
+    S.press(g);
+    const from = g.time;
+    run(g, 10);
+    assert.equal(g.cause, 'burn');
+    return g.time - from;
+  };
+  const [start, at200m, high] = [150, 2000, 30000].map(secondsToBurn);
+  console.log(`seconds to burn from a dead-centre catch: ${start.toFixed(1)} at the start, ${at200m.toFixed(1)} at 200 m, ${high.toFixed(1)} at 3000 m`);
+  assert.ok(start > 3 && at200m > 2 && high < 1.5);
+});
+
+test('catching a star never jerks, however close, and settles into orbit', () => {
+  let worst = 0;
+  for (let offset = -100; offset <= 100; offset += 10) {
+    for (const vy of [150, 420, -300]) {
+      const g = S.newGame(1), star = g.stars[1];
+      Object.assign(g, { state: 'play', orbit: null, x: star.x + offset, y: star.y - 30, vx: 60, vy });
+      S.press(g);
+      for (let i = 0; i < 96; i++) {
+        const { vx, vy } = g;
+        S.step(g);
+        worst = Math.max(worst, Math.hypot(g.vx - vx, g.vy - vy));
+      }
+      assert.ok(Math.abs(g.orbit.r - g.orbit.target) < 6, `offset ${offset}, vy ${vy}: ${g.orbit.r} vs ${g.orbit.target}`);
+    }
+  }
+  console.log(`biggest velocity change in one tick: ${worst.toFixed(0)}`);
+  assert.ok(worst < 80);
+});
+
 test('never holding again ends in darkness', () => {
   const g = launched(1);
   run(g, 60);
@@ -97,7 +132,9 @@ function botRun(seed, goal) {
 
 test('every map is beatable: a bot clears 100 stars on 30 seeds', () => {
   const early = [], late = [], types = new Set();
-  for (let seed = 1; seed <= 30; seed++) {
+  // SEEDS=1-10 runs a slice, so slices can run side by side
+  const [from, to] = (process.env.SEEDS || '1-30').split('-').map(Number);
+  for (let seed = from; seed <= to; seed++) {
     const { g, windows } = botRun(seed, 100);
     assert.ok(g.top >= 100, `seed ${seed} stuck at star ${g.top}, height ${Math.round(g.maxY)}, ${g.state} ${g.cause}`);
     early.push(...windows.slice(0, 10));

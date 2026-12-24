@@ -3,8 +3,11 @@ const DT = 1 / 120;
 const W = 400;
 const PLAYER_R = 6;
 const GRAVITY = 260;
-const SHRINK = 45;      // how fast a held orbit tightens, units/s
-const SPIN_UP = 230;    // how fast a held orbit accelerates, units/s²
+// [at the start, high up]: gentle first stars, full pull later
+const SHRINK = [12, 34];      // how fast a held orbit tightens, units/s
+const SPIN_UP = [110, 230];   // how fast a held orbit accelerates, units/s²
+const CATCH_ROOM = [55, 40];  // least distance from the core a catch starts at, units
+const STEER = 10;             // how quickly a catch bends into orbit, 1/s: lower is smoother but looser
 const MAX_SPEED = 680;
 const HOLE_REACH = 150;
 const TURN = Math.PI * 2;
@@ -26,7 +29,8 @@ const starX = (g, s) => s.x + s.sway * Math.sin(g.time * s.rate + s.phase);
 function addStar(g) {
   const prev = g.stars[g.stars.length - 1];
   const d = difficulty(prev.y);
-  const y = prev.y + lerp(150, 235, d) + rand(g) * 85;
+  const extra = prev.type === 'burnout' ? 0 : rand(g) * 85;   // one turn builds little speed, so no wide gap next
+  const y = prev.y + lerp(150, 235, d) + extra;
   const roll = rand(g);
   const type = y > 3500 && roll < 0.25 ? 'burnout' : y > 1500 && roll < 0.6 ? 'drift' : 'plain';
   const sway = type === 'drift' ? lerp(20, 50, d) : 0;
@@ -36,7 +40,7 @@ function addStar(g) {
     rate: 1 + rand(g), phase: rand(g) * TURN,
     halo: lerp(112, 74, d), core: lerp(17, 11, d),
   });
-  if (y > 6000 && rand(g) < 0.3) {
+  if (y > 6000 && prev.type !== 'burnout' && rand(g) < 0.3) {   // a burnout star gives one launch, so keep its way clear
     const mid = (x + prev.x) / 2;
     g.holes.push({ x: mid < W / 2 ? W - 45 : 45, y: (y + prev.y) / 2, r: 13 });
   }
@@ -48,7 +52,7 @@ function newGame(seed) {
     seed, time: 0, state: 'ready', cause: null, held: false,
     x: W / 2 + 90, y: 0, vx: 0, vy: 300,
     stars: [first], holes: [], dark: -450,
-    orbit: { star: first, r: 90, target: 90, angle: 0, dir: 1, speed: 300, turned: 0 },
+    orbit: { star: first, sx: W / 2, r: 90, target: 90, dir: 1, speed: 300, turned: 0 },
     last: null, quick: false, top: 0, maxY: 0, combo: 0, bonus: 0,
   };
   extendMap(g);
@@ -85,11 +89,12 @@ function latch(g) {
     if (!s.gone && s !== g.last && dist <= s.halo && dist < bestDist) [best, bestDist] = [s, dist];
   }
   if (!best || !g.held) return;
-  const dx = g.x - starX(g, best), dy = g.y - best.y;
+  const sx = starX(g, best), dx = g.x - sx, dy = g.y - best.y;
+  const drift = (dx * g.vx + dy * g.vy) / Math.max(bestDist, 1);   // speed towards (-) or away from (+) the star
+  const room = best.core + lerp(...CATCH_ROOM, difficulty(best.y));   // a dead-centre catch still leaves time to react
   g.orbit = {
-    star: best, r: bestDist,
-    target: Math.max(bestDist, best.core + 40),   // a dead-centre catch still leaves time to react
-    angle: Math.atan2(dy, dx),
+    star: best, sx, r: bestDist,
+    target: clamp(bestDist + drift / STEER / 2, room, best.halo),   // settle where momentum is already heading
     dir: dx * g.vy - dy * g.vx >= 0 ? 1 : -1,
     speed: clamp(Math.hypot(g.vx, g.vy), 300, 420), turned: 0,
   };
@@ -108,17 +113,26 @@ function die(g, cause) {
 function stepOrbit(g) {
   const o = g.orbit, s = o.star;
   if (g.state === 'play') {
-    o.target -= SHRINK * DT;
-    o.speed = Math.min(MAX_SPEED, o.speed + SPIN_UP * DT);
+    const d = difficulty(s.y);
+    o.target -= lerp(...SHRINK, d) * DT;
+    o.speed = Math.min(MAX_SPEED, o.speed + lerp(...SPIN_UP, d) * DT);
   }
-  o.r += (o.target - o.r) * 12 * DT;
-  const turn = o.speed / Math.max(o.r, 20) * DT;
-  o.angle += o.dir * turn;
+  // Bend the current velocity towards the orbit instead of snapping to it, so catches look like one swing.
+  const sx = starX(g, s);
+  g.x += sx - o.sx;
+  o.sx = sx;
+  const dx = g.x - sx, dy = g.y - s.y, r = Math.max(Math.hypot(dx, dy), 1);
+  const turn = o.speed / Math.max(r, o.target) * DT;
+  const c = Math.cos(turn), n = Math.sin(turn) * o.dir;
+  const vx = g.vx * c - g.vy * n, vy = g.vx * n + g.vy * c;
+  const out = clamp((o.target - r) * 8, -0.7 * o.speed, 0.7 * o.speed);
+  const steer = STEER * DT;
+  g.vx = vx + ((dx * out - dy * o.dir * o.speed) / r - vx) * steer;
+  g.vy = vy + ((dy * out + dx * o.dir * o.speed) / r - vy) * steer;
+  g.x += g.vx * DT;
+  g.y += g.vy * DT;
+  o.r = Math.hypot(g.x - sx, g.y - s.y);
   if (g.state === 'play') o.turned += turn;
-  g.x = starX(g, s) + Math.cos(o.angle) * o.r;
-  g.y = s.y + Math.sin(o.angle) * o.r;
-  g.vx = -Math.sin(o.angle) * o.dir * o.speed;
-  g.vy = Math.cos(o.angle) * o.dir * o.speed;
   if (o.target <= s.core + PLAYER_R) die(g, 'burn');
   else if (s.type === 'burnout' && o.turned >= TURN) {
     s.gone = true;
